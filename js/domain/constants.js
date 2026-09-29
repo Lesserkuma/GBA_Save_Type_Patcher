@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-export const APP_VERSION = "1.12";
+export const APP_VERSION = "1.13";
 export const WORKER_PROTOCOL_VERSION = 5;
 
 export {
@@ -81,6 +81,7 @@ export const RTC_TICK_MODES = Object.freeze({
 
 export const PATCH_OPERATION_KIND = Object.freeze({
   ROM_EXPAND: "romExpand",
+  BPS_PREPATCH: "bpsPrepatch",
   PAYLOAD_INSTALL: "payloadInstall",
   HOOK_REPLACE: "hookReplace",
   LITERAL_REPLACE: "literalReplace",
@@ -113,4 +114,10 @@ export const DEFAULT_OPTIONS = Object.freeze({
 
 export function cloneDefaultOptions() {
   return structuredClone(DEFAULT_OPTIONS);
+}
+
+export function hasSelectedPatches(options) {
+  return options.patchMode !== PATCH_MODES.NONE
+    || options.waitstate?.enabled === true
+    || options.rtc?.enabled === true;
 }

@@ -17,7 +17,7 @@ import {
 } from "./state.js";
 import { makeOutputName } from "./core/rom.js";
 import { PatchError } from "./core/errors.js";
-import { PATCH_MODES, PATCH_STATUS } from "./domain/constants.js";
+import { hasSelectedPatches, PATCH_MODES, PATCH_STATUS } from "./domain/constants.js";
 import { UI_TEXT, uiMessage } from "./domain/messages.js";
 import { assertRetainedOutputBudget } from "./core/memory-budget.js";
 import { createZipBlob } from "./zip-writer.js";
@@ -78,10 +78,9 @@ async function handleFiles(fileInput) {
 }
 
 function updateOptionsFromUi() {
-  const wasBatteryless = state.options.patchMode === PATCH_MODES.BATTERYLESS_SRAM;
   syncOptionsFromForm(state);
   renderOptions(state);
-  if (wasBatteryless !== (state.options.patchMode === PATCH_MODES.BATTERYLESS_SRAM)) renderRomList(state);
+  renderRomList(state);
 }
 
 function resultWarningText(result) {
@@ -120,6 +119,17 @@ async function patchOneRom(romEntry, options, zipEntries) {
     return;
   }
 
+  const prepatchOnly = !hasSelectedPatches(options);
+  if (prepatchOnly && !rom.hasClassicNesPrepatch) {
+    updateRom(state, rom.id, {
+      statusCode: PATCH_STATUS.UNCHANGED,
+      error: null,
+      warning: null,
+      result: null,
+    });
+    return;
+  }
+
   updateRom(state, rom.id, {
     statusCode: PATCH_STATUS.PATCHING,
     error: null,
@@ -130,9 +140,9 @@ async function patchOneRom(romEntry, options, zipEntries) {
   updateRom(state, rom.id, { cachedBytes: null });
   rom = { ...rom, cachedBytes: null };
   let saveBuffer = null;
-  const acceptsSave = options.patchMode === PATCH_MODES.BATTERYLESS_SRAM
+  const acceptsSave = !prepatchOnly && (options.patchMode === PATCH_MODES.BATTERYLESS_SRAM
     || ([PATCH_MODES.NONE, PATCH_MODES.FLASH_512K, PATCH_MODES.CUSTOM_FLASH].includes(options.patchMode)
-      && (rom.saveType?.startsWith("SRAM") || rom.saveType?.startsWith("EEPROM")));
+      && (rom.saveType?.startsWith("SRAM") || rom.saveType?.startsWith("EEPROM"))));
   if (acceptsSave) {
     if (state.saveConflictsByBaseName.has(rom.baseName)) {
       throw new PatchError(UI_TEXT.SAVE_BASENAME_CONFLICT, {

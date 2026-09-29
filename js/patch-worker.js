@@ -3,6 +3,7 @@
 import { patchSramBytes } from "./patchers/sram.js";
 import { patchCustomFlashBytes } from "./patchers/custom-flash.js";
 import { patchFlash512kBytes } from "./patchers/flash512k.js";
+import { applyClassicNesPrepatch } from "./patchers/classic-nes.js";
 import {
   applyWaitstateForPipeline,
   planWaitstateForLayout,
@@ -32,6 +33,7 @@ import {
 import { detectRomSaveMetadata } from "./patchers/save-type.js";
 import { findStartupRomCopySourceRanges } from "./patchers/startup-rom-copy-ranges.js";
 import {
+  hasSelectedPatches,
   PATCH_MODES,
   PATCH_OPERATION_KIND,
   PATCH_REASON_CODE,
@@ -427,9 +429,11 @@ self.addEventListener("message", async (event) => {
     await validatePayloadArtifacts();
     if (activeRequestIds.has(message.requestId)) throw new Error("Duplicate worker request ID.");
     activeRequestIds.add(message.requestId);
-    const romBytes = new Uint8Array(message.romBuffer);
-    const sourceRomBytes = romBytes.slice();
-    const inputSha256 = await sha256Hex(romBytes);
+    const sourceRomBytes = new Uint8Array(message.romBuffer).slice();
+    const inputSha256 = await sha256Hex(sourceRomBytes);
+    const prepared = applyClassicNesPrepatch(new Uint8Array(message.romBuffer));
+    const prepatchOnly = Boolean(prepared.prepatch) && !hasSelectedPatches(message.options);
+    const romBytes = prepared.bytes;
     const sourceSaveMetadata = detectRomSaveMetadata(romBytes);
     const sourceHeaderSaveSize = readDirectFlashHeaderSaveSize(romBytes);
     let patched;
@@ -469,7 +473,7 @@ self.addEventListener("message", async (event) => {
       });
     } else if (message.options.patchMode === PATCH_MODES.NONE) {
       patched = { bytes: romBytes, result: { operations: [], warnings: [], status: "unchanged" } };
-      patched = applyStandaloneAddonPatches(patched, message.options);
+      if (!prepatchOnly) patched = applyStandaloneAddonPatches(patched, message.options);
     } else if ([PATCH_MODES.SRAM, PATCH_MODES.BATTERYLESS_SRAM].includes(message.options.patchMode)) {
       const batteryless = message.options.patchMode === PATCH_MODES.BATTERYLESS_SRAM;
       patched = patchSramBytes(romBytes, {
@@ -487,6 +491,14 @@ self.addEventListener("message", async (event) => {
       });
     } else {
       throw new Error(`Unsupported patch mode: ${message.options.patchMode}.`);
+    }
+
+    if (prepared.prepatch) {
+      ensureResultArrays(patched);
+      patched.result.operations.unshift(...prepared.operations);
+      patched.result.prepatch = prepared.prepatch;
+      if (patched.result.status === "unchanged") patched.result.status = "patched";
+      patched.result.changed = true;
     }
 
     const contractPreview = normalizePatchResult(patched.result);
@@ -513,7 +525,7 @@ self.addEventListener("message", async (event) => {
         patched.result.saveRuntime.family,
         patched.result.saveRuntime.storageFormat,
       );
-    } else if (message.saveBuffer && message.options.patchMode === PATCH_MODES.NONE) {
+    } else if (message.saveBuffer && message.options.patchMode === PATCH_MODES.NONE && !prepatchOnly) {
       const sourceSave = new Uint8Array(message.saveBuffer);
       const inspection = inspectConvertedFlashSave(sourceSave);
       const direct128Eeprom = sourceSave.length === 0x20000
@@ -536,12 +548,14 @@ self.addEventListener("message", async (event) => {
         throw new RangeError("The attached save is not a supported Direct physical image.");
       }
     }
-    patched = finalizeHeaderChecksum(
-      patched,
-      message.options,
-      sourceSaveMetadata,
-      sourceHeaderSaveSize,
-    );
+    if (!prepatchOnly) {
+      patched = finalizeHeaderChecksum(
+        patched,
+        message.options,
+        sourceSaveMetadata,
+        sourceHeaderSaveSize,
+      );
+    }
     patched.result = normalizePatchResult(patched.result);
     const patchPlan = createPatchPlan(sourceRomBytes, patched.bytes, patched.result.operations);
     patched.bytes = applyPatchPlan(sourceRomBytes, patchPlan);

@@ -4,13 +4,14 @@ import {
   customFlashSaveChipModelFromType,
   customFlashSaveChipTypeFromModel,
   DEFAULT_OPTIONS,
+  hasSelectedPatches,
   PATCH_MODES,
   PATCH_STATUS,
   RTC_TICK_MODES,
 } from "./domain/constants.js";
 import { statusMessage, UI_TEXT, uiMessage } from "./domain/messages.js";
 import { PatchError } from "./core/errors.js";
-import { saveFileMatchesRom } from "./files.js";
+import { isRomPatchable, saveFileMatchesRom } from "./files.js";
 import { replaceOptions, setPatching } from "./state.js";
 
 const elements = {};
@@ -202,7 +203,7 @@ function updateRomCard(item, rom, state, isAdded) {
   item.querySelector('[data-role="name"]').textContent = rom.name;
   const saveBadge = item.querySelector('[data-role="save"]');
   const saveRecord = state.saveFilesByBaseName.get(rom.baseName);
-  const hasSave = [
+  const hasSave = hasSelectedPatches(state.options) && [
     PATCH_MODES.BATTERYLESS_SRAM,
     PATCH_MODES.NONE,
     PATCH_MODES.FLASH_512K,
@@ -395,7 +396,8 @@ export function readValidatedOptions(state) {
     showMenuOnBoot: rtcShowMenuOnBoot,
     saveOnGlobalHotkey: rtcSaveOnGlobalHotkey,
   };
-  if (options.patchMode === PATCH_MODES.NONE && !options.waitstate.enabled && !options.rtc.enabled) {
+  if (!hasSelectedPatches(options)
+      && !state.roms.some((rom) => isRomPatchable(rom) && rom.hasClassicNesPrepatch)) {
     throw optionError(UI_TEXT.PATCH_SELECTION_REQUIRED, "patchMode");
   }
 

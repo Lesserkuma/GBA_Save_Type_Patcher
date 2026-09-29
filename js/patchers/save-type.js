@@ -3,6 +3,7 @@
 import { asciiBytes, readU16, readU32, startsWithBytes } from "../core/binary.js";
 import { decodeThumbBlTarget } from "../core/thumb.js";
 import { GBA_ROM_BASE_ADDRESS } from "../domain/gba-constants.js";
+import { prepareClassicNesRom } from "./classic-nes.js";
 import { KNOWN_SAVE_TYPES } from "./sram-data.js";
 
 const SAVE_TYPE_PREFIXES = ["EEPROM", "SRAM_F", "SRAM", "FLASH512", "FLASH1M", "FLASH"];
@@ -194,12 +195,23 @@ function resolveSaveTypeCandidate(bytes, candidates) {
 }
 
 export function detectRomSaveMetadata(bytes, explicitSaveType) {
-  const candidates = explicitSaveType
+  let candidates = explicitSaveType
     ? [{ library: explicitSaveType, offset: null, evidence: "explicit" }]
     : findSaveTypeCandidates(bytes);
+  let prepatch = null;
+  if (!candidates.length) {
+    const prepared = prepareClassicNesRom(bytes);
+    if (prepared.prepatch) {
+      bytes = prepared.bytes;
+      prepatch = prepared.prepatch;
+      candidates = findSaveTypeCandidates(bytes);
+    }
+  }
   const resolution = resolveSaveTypeCandidate(bytes, candidates);
   const saveType = resolution?.candidate.library ?? null;
-  const evidence = candidates.map((candidate) => ({ ...candidate }));
+  const evidence = candidates.map((candidate) => prepatch
+    ? { ...candidate, offset: null, evidence: "classicNesPrepatch", preparedOffset: candidate.offset }
+    : { ...candidate });
   if (resolution?.structuralEvidence) evidence.push(resolution.structuralEvidence);
   const ambiguousCandidates = !resolution && candidates.length > 1
     ? candidates.map((candidate) => candidate.library)

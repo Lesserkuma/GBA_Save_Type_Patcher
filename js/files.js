@@ -14,6 +14,7 @@ import { createUuid } from "./core/ids.js";
 import { UI_TEXT, uiMessage } from "./domain/messages.js";
 import { GBA_HEADER_STATUS, parseRomMetadata, ROM_EXTENSIONS, SAVE_EXTENSION, splitFileName } from "./core/rom.js";
 import { detectRomSaveMetadata } from "./patchers/save-type.js";
+import { prepareClassicNesRom } from "./patchers/classic-nes.js";
 import { inspectConvertedFlashSave } from "./save-layouts/converted-flash.js";
 import { addSave, appendRoms, removeRom as removeStateRom } from "./state.js";
 
@@ -111,8 +112,9 @@ export async function addFilesToState(inputFiles, state, options = {}) {
       const headerBytes = new Uint8Array(await file.slice(0, 0xc0).arrayBuffer());
       const metadata = await parseRomMetadata(headerBytes);
       const romBytes = metadata.isHeaderValid ? new Uint8Array(await file.arrayBuffer()) : null;
-      const saveMetadata = romBytes
-        ? detectRomSaveMetadata(romBytes)
+      const prepared = romBytes ? prepareClassicNesRom(romBytes) : null;
+      const saveMetadata = prepared
+        ? detectRomSaveMetadata(prepared.bytes)
         : { library: null, medium: "none", size: null, label: "Unknown" };
       additions.push({
         id: createUuid(),
@@ -127,6 +129,7 @@ export async function addFilesToState(inputFiles, state, options = {}) {
         headerStatus: metadata.headerStatus,
         headerIssues: metadata.issues,
         isHeaderValid: metadata.isHeaderValid,
+        hasClassicNesPrepatch: Boolean(prepared?.prepatch),
         saveType: saveMetadata?.library ?? null,
         saveTypeLabel: saveMetadata?.label ?? "Unknown",
         saveSizeBytes: saveMetadata?.size ?? null,
