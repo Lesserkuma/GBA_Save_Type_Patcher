@@ -44,6 +44,7 @@ EEPROM_ENTRY_SYMBOLS = {
 CONFIG_SYMBOLS = {
     "DIRECT_LAYOUT_CONFIG_OFFSET": "direct_layout_config",
     "DIRECT_SAVE_PROTOCOL_CONFIG_OFFSET": "direct_save_protocol_config",
+    "DIRECT_ORIGINAL_ENTRYPOINT_CONFIG_OFFSET": "direct_original_entrypoint_config",
 }
 SNAPSHOT_CONFIG_SYMBOLS = {
     "DIRECT_SNAPSHOT_WORKSPACE_BASE_CONFIG_OFFSET": "direct_snapshot_workspace_base_config",
@@ -182,7 +183,7 @@ def symbols(elf: Path, *, snapshot: bool = False,
                 f"SRAM-only Direct payload contains EEPROM symbols: {leaked}"
             )
     wanted = (set(entries.values()) | set(CONFIG_SYMBOLS.values())
-              | {"direct_signature", "flash_read_range_template",
+              | {"direct_signature", "direct_bootstrap", "flash_read_range_template",
                  "flash_read_range_template_end",
                  "sram_blank_zero_template",
                  "sram_blank_zero_template_end"})
@@ -211,6 +212,7 @@ def validate(payload: bytes, table: dict[str, int], signature: bytes,
     expected_defaults = {
         "direct_layout_config": 0xFFFFFFFF,
         "direct_save_protocol_config": 0,
+        "direct_original_entrypoint_config": 0,
     }
     if snapshot:
         expected_defaults.update({name: 0 for name in SNAPSHOT_CONFIG_SYMBOLS.values()})
@@ -376,6 +378,7 @@ def embed(data_file: Path, payload: bytes, table: dict[str, int],
         "DIRECT_PROTOCOL_STANDARD": 0,
         "DIRECT_PROTOCOL_CUSTOM_TYPE_1": 1,
         "DIRECT_PROTOCOL_CUSTOM_TYPE_2": 2,
+        "DIRECT_BOOTSTRAP_OFFSET": table["direct_bootstrap"],
     }
     if not sram_only:
         constants.update({

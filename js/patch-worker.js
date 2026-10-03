@@ -267,6 +267,7 @@ function applyStandaloneAddonPatches(patched, options = {}, context = {}) {
     }, {
       excludedRanges,
       payloadOffset: irqPayloadOffset,
+      entrypointSource: context.entrypointSource,
     });
     patched.bytes = rom.bytes;
     patched.result.irqHandler = irqHandler;
@@ -448,6 +449,7 @@ self.addEventListener("message", async (event) => {
         deferHeaderFinalization: true,
       });
       patched = applyStandaloneAddonPatches(patched, message.options, {
+        entrypointSource: romBytes,
         excludedRanges: directRuntimeExcludedRanges(patched.result),
         waitstateExcludedRanges: directRuntimeExcludedRanges(patched.result),
         indicatorMode: "off",
@@ -464,6 +466,7 @@ self.addEventListener("message", async (event) => {
         deferHeaderFinalization: true,
       });
       patched = applyStandaloneAddonPatches(patched, message.options, {
+        entrypointSource: romBytes,
         excludedRanges: directRuntimeExcludedRanges(patched.result),
         waitstateExcludedRanges: directRuntimeExcludedRanges(patched.result),
         indicatorMode: "off",

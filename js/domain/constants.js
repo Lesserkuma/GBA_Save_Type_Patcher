@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-export const APP_VERSION = "1.13";
+export const APP_VERSION = "1.14";
 export const WORKER_PROTOCOL_VERSION = 5;
 
 export {

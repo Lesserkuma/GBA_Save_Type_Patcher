@@ -220,6 +220,47 @@ sram_blank_zero_template_end:
 
 extern HIDDEN const uint32_t direct_layout_config;
 extern HIDDEN const uint32_t direct_save_protocol_config;
+
+asm(R"(
+.text
+.arm
+.balign 4
+.global direct_bootstrap
+.hidden direct_bootstrap
+.type direct_bootstrap, %function
+direct_bootstrap:
+    stmdb sp!, {r0-r12, lr}
+    mrs r0, cpsr
+    mov r1, sp
+    bic sp, sp, #7
+    stmdb sp!, {r0, r1}
+    adr r0, direct_bootstrap_thumb + 1
+    bx r0
+.thumb
+.thumb_func
+direct_bootstrap_thumb:
+    bl direct_boot_initialize
+    cmp r0, #0
+1:
+    beq 1b
+    adr r0, direct_bootstrap_return
+    bx r0
+.arm
+.balign 4
+direct_bootstrap_return:
+    ldmia sp!, {r0, r1}
+    mov sp, r1
+    msr cpsr_f, r0
+    ldmia sp!, {r0-r12, lr}
+    ldr pc, direct_original_entrypoint_config
+.global direct_original_entrypoint_config
+.hidden direct_original_entrypoint_config
+.type direct_original_entrypoint_config, %object
+direct_original_entrypoint_config: .word 0
+.size direct_bootstrap, . - direct_bootstrap
+.thumb
+)");
+
 extern HIDDEN const uint16_t
     flash_read_range_template[FLASH_RANGE_READER_HALFWORDS];
 extern HIDDEN const uint16_t
@@ -391,6 +432,19 @@ static uint32_t flash_is_native_1m(FlashReadFn reader)
             && device == FLASH_DEVICE_MX29L010)
         || (maker == FLASH_MAKER_SANYO
             && device == FLASH_DEVICE_LE26FV10N1TS);
+}
+
+static void flash_select_bank(uint32_t bank)
+{
+    volatile uint8_t *save = (volatile uint8_t *)SAVE_BASE;
+    if (direct_save_protocol_config == SAVE_PROTOCOL_STANDARD) {
+        save[SAVE_MAGIC_0] = 0xAAu;
+        save[SAVE_MAGIC_1] = 0x55u;
+        save[SAVE_MAGIC_0] = 0xB0u;
+        save[0] = (uint8_t)bank;
+    } else {
+        *(volatile uint8_t *)GBA_SRAM_BANK_SELECT_ADDRESS = (uint8_t)bank;
+    }
 }
 
 /*
@@ -570,7 +624,8 @@ static uint32_t flash_range_erased(FlashReadFn reader, uint32_t offset,
     return 1;
 }
 
-static uint32_t flash_erase_unit(FlashReadFn reader, uint32_t offset)
+static uint32_t flash_erase_unit(FlashReadFn reader, uint32_t offset,
+                                uint32_t bank)
 {
     volatile uint8_t *save = (volatile uint8_t *)SAVE_BASE;
     uint32_t attempt;
@@ -583,6 +638,8 @@ static uint32_t flash_erase_unit(FlashReadFn reader, uint32_t offset)
     command = direct_save_protocol_config == SAVE_PROTOCOL_CUSTOM_TYPE_2
         ? 0x50u : 0x30u;
     for (attempt = 0; attempt < SAVE_COMMAND_ATTEMPTS; ++attempt) {
+        if (bank != 0u)
+            flash_select_bank(bank);
         if (flash_range_erased(reader, offset, erase_size))
             return 1;
         save[SAVE_MAGIC_0] = 0xAA;
@@ -599,23 +656,29 @@ static uint32_t flash_erase_unit(FlashReadFn reader, uint32_t offset)
     return 0;
 }
 
-static uint32_t flash_erase_sector(FlashReadFn reader, uint32_t offset)
+static uint32_t flash_erase_sector_in_bank(FlashReadFn reader, uint32_t offset,
+                                           uint32_t bank)
 {
     if (offset >= SAVE_SIZE || (offset & (SECTOR_SIZE - 1u)) != 0)
         return 0;
     if (direct_save_protocol_config == SAVE_PROTOCOL_STANDARD) {
-        if (!flash_erase_unit(reader, offset))
+        if (!flash_erase_unit(reader, offset, bank))
             return 0;
     } else if (direct_save_protocol_config == SAVE_PROTOCOL_CUSTOM_TYPE_1
                || direct_save_protocol_config
                     == SAVE_PROTOCOL_CUSTOM_TYPE_2) {
-        if (!flash_erase_unit(reader, offset)
-            || !flash_erase_unit(reader, offset + 0x800u))
+        if (!flash_erase_unit(reader, offset, bank)
+            || !flash_erase_unit(reader, offset + 0x800u, bank))
             return 0;
     } else {
         return 0;
     }
     return flash_range_erased(reader, offset, SECTOR_SIZE);
+}
+
+static uint32_t flash_erase_sector(FlashReadFn reader, uint32_t offset)
+{
+    return flash_erase_sector_in_bank(reader, offset, 0u);
 }
 
 #ifndef DIRECT_SRAM_ONLY_BUILD
@@ -3543,6 +3606,91 @@ static uint32_t eeprom_read_core(FlashReadFn reader, uint32_t logical_first,
     return 1;
 }
 #endif
+
+static uint32_t direct_boot_layout_valid(FlashReadFn reader)
+{
+#ifdef DIRECT_SNAPSHOT_BUILD
+    SnapshotState state;
+    return snapshot_header_at(reader, 0u, &state)
+        || snapshot_header_at(reader, SNAPSHOT_SLOT_SIZE, &state);
+#else
+#ifndef DIRECT_SRAM_ONLY_BUILD
+    if (direct_layout_config == SAVE_LAYOUT_EEPROM)
+        return eeprom_layout_state(reader) == 2u;
+#endif
+    return sram16_layout_state(reader) == 2u;
+#endif
+}
+
+static uint32_t direct_boot_write_header(FlashReadFn reader)
+{
+#ifdef DIRECT_SNAPSHOT_BUILD
+    static const uint8_t header[SNAPSHOT_HEADER_SIZE] = {
+        'D', 'S', 'S', '3', SNAPSHOT_VERSION, SNAPSHOT_RAW,
+        0x00u, 0x80u, 0xFFu, 0x7Fu, 0x00u, 0x80u,
+        0xF5u, 0x79u, 0x2Bu, 0x6Du
+    };
+    return flash_program_range(reader, 1u, header + 1u, sizeof(header) - 1u)
+        && flash_program_byte(reader, 0u, header[0]);
+#else
+#ifndef DIRECT_SRAM_ONLY_BUILD
+    if (direct_layout_config == SAVE_LAYOUT_EEPROM)
+        return eeprom_initialize(reader);
+#endif
+    return sram16_initialize(reader);
+#endif
+}
+
+HIDDEN __attribute__((used)) uint32_t direct_boot_initialize(void)
+{
+    FlashReaderStorage reader_storage;
+    FlashReadFn reader;
+    uint32_t banks;
+    uint32_t bank;
+    uint32_t offset;
+    uint32_t success = 0u;
+    uint16_t ime = REG_IME;
+    uint16_t waitcnt = REG_WAITCNT;
+
+    REG_IME = 0u;
+    REG_WAITCNT = (uint16_t)(waitcnt | 3u);
+    if (!direct_config_matches(SAVE_LAYOUT_SRAM)
+#ifndef DIRECT_SRAM_ONLY_BUILD
+        && !direct_config_matches(SAVE_LAYOUT_EEPROM)
+#endif
+    )
+        return 0u;
+    reader = flash_range_reader_on_stack(
+        flash_byte_reader_on_stack(&reader_storage));
+    flash_cleanup();
+    banks = direct_save_protocol_config == SAVE_PROTOCOL_STANDARD
+        ? (flash_is_native_1m(reader) ? 2u : 1u) : 2u;
+    if (banks == 2u)
+        flash_select_bank(0u);
+    if (direct_boot_layout_valid(reader)) {
+        success = 1u;
+    } else {
+        /* Finish both banks before publishing the new format header. */
+        for (bank = banks; bank != 0u; --bank) {
+            if (banks == 2u)
+                flash_select_bank(bank - 1u);
+            for (offset = 0u; offset < SAVE_SIZE; offset += SECTOR_SIZE) {
+                if (!flash_erase_sector_in_bank(reader, offset, bank - 1u))
+                    goto done;
+            }
+        }
+        success = direct_boot_write_header(reader)
+            && direct_boot_layout_valid(reader);
+    }
+done:
+    flash_cleanup();
+    if (banks == 2u)
+        flash_select_bank(0u);
+    REG_WAITCNT = waitcnt;
+    if (success)
+        REG_IME = ime;
+    return success;
+}
 
 static uint32_t write_sram_result(FlashReadFn reader,
                                   uint8_t *source, uint8_t *destination,

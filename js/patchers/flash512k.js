@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
-import { asciiBytes, findBytes, hexToBytes, writeU32 } from "../core/binary.js";
+import { asciiBytes, findBytes, hexToBytes, readU32, u32ToBytes, writeU32 } from "../core/binary.js";
+import { decodeArmBranchTargetAt, makeArmBranchInstruction } from "../core/arm.js";
 import { PatchError } from "../core/errors.js";
 import {
   customFlashSaveChipModelFromType,
@@ -62,6 +63,7 @@ function defineDirectDescriptor(rawData, spec = {}) {
   const configFields = {
     layout: required("DIRECT_LAYOUT_CONFIG_OFFSET"),
     saveProtocol: required("DIRECT_SAVE_PROTOCOL_CONFIG_OFFSET"),
+    originalEntrypoint: required("DIRECT_ORIGINAL_ENTRYPOINT_CONFIG_OFFSET"),
   };
   if (Number.isInteger(constants.DIRECT_SNAPSHOT_WORKSPACE_BASE_CONFIG_OFFSET)) {
     configFields.snapshotWorkspaceBase = required("DIRECT_SNAPSHOT_WORKSPACE_BASE_CONFIG_OFFSET");
@@ -106,6 +108,7 @@ function defineDirectDescriptor(rawData, spec = {}) {
     payloadSize: required("FLASH_DIRECT_PAYLOAD_SIZE"),
     signatureOffset: required("FLASH_DIRECT_SIGNATURE_OFFSET"),
     gbaRomBase: required("GBA_ROM_BASE"),
+    bootstrapOffset: required("DIRECT_BOOTSTRAP_OFFSET"),
     configFields,
     mutableRanges: Object.entries(configFields).map(([name, offset]) => [
       offset,
@@ -121,6 +124,10 @@ function defineDirectDescriptor(rawData, spec = {}) {
     storageFormat: spec.storageFormat ?? null,
   };
   validateFlash512kPayloadDescriptor(descriptor, descriptor.label);
+  if (descriptor.bootstrapOffset < 0 || descriptor.bootstrapOffset % 4 !== 0
+      || descriptor.bootstrapOffset + 4 > payload.length) {
+    throw new Error(`${descriptor.label} ARM bootstrap entry is invalid.`);
+  }
   const familyRuntimes = {};
   if (spec.snapshotData) {
     const snapshotRuntime = defineDirectDescriptor(spec.snapshotData, {
@@ -374,6 +381,16 @@ function installDirectBackend(normalizedSource, config) {
   const operations = [...(normalized.result.operations || [])];
   const warnings = [...(normalized.result.warnings || [])];
   const runtime = capabilityPlan.runtime;
+  const originalEntrypoint = decodeArmBranchTargetAt(rom.bytes, 0, runtime.gbaRomBase);
+  if ((readU32(rom.bytes, 0) >>> 24) !== 0xea
+      || originalEntrypoint === null
+      || originalEntrypoint < runtime.gbaRomBase + 0xc0
+      || originalEntrypoint + 4 > runtime.gbaRomBase + rom.bytes.length) {
+    throw new PatchError(`${runtime.label}: unsupported ROM entrypoint.`, {
+      code: PATCH_REASON_CODE.INCOMPLETE_HOOK_SET,
+      isRecoverable: true,
+    });
+  }
   if (capabilityPlan.profile === "sram-mirrored-batch-snapshot") {
     stageMirroredBatchWorkspaceReservation(
       rom.bytes,
@@ -406,6 +423,7 @@ function installDirectBackend(normalizedSource, config) {
     config.protocol,
     capabilityPlan,
   );
+  writeU32(payload, runtime.configFields.originalEntrypoint, originalEntrypoint);
   stagePatchOperation(rom.bytes, operations, {
     id: `save-runtime-${operations.length}`,
     kind: PATCH_OPERATION_KIND.PAYLOAD_INSTALL,
@@ -432,6 +450,26 @@ function installDirectBackend(normalizedSource, config) {
       eepromSettledCompat: capabilityPlan.eepromWriteMode === "settled-wrapper",
     },
   );
+  const bootstrapAddress = runtime.gbaRomBase + payloadBase + runtime.bootstrapOffset;
+  const bootBranch = makeArmBranchInstruction(runtime.gbaRomBase, bootstrapAddress);
+  if (bootBranch === null) {
+    throw new PatchError(`${runtime.label}: bootstrap is outside ARM branch range.`);
+  }
+  stagePatchOperation(rom.bytes, operations, {
+    id: `save-boot-${operations.length}`,
+    kind: PATCH_OPERATION_KIND.HOOK_REPLACE,
+    component: "saveRuntime",
+    offset: 0,
+    byteLength: 4,
+    expectedBefore: rom.bytes.slice(0, 4),
+    replacement: u32ToBytes(bootBranch),
+    labelKey: "operation.saveRuntime",
+    metadata: {
+      name: "Direct Save-FLASH boot initialization",
+      codeName: "direct_save_boot",
+      value: bootstrapAddress,
+    },
+  });
   return {
     rom, operations, warnings, hooks, payloadBase, runtime, capabilityPlan,
   };
