@@ -30,6 +30,7 @@ import { findStartupRomCopySourceRanges } from "./startup-rom-copy-ranges.js";
 import { analyzeDirectCompatibility } from "./direct-compatibility.js";
 import { stageMirroredBatchWorkspaceReservation } from "./sram-batched-snapshot-analysis.js";
 import { buildEepromV120FlashTimingHook } from "./eeprom-v12x-write-compat.js";
+import { patchNativeFlash512kBytes } from "./native-flash.js";
 import * as FLASH_DIRECT_DATA from "./flash-direct-data.js";
 import * as FLASH_DIRECT_SNAPSHOT_DATA from "./flash-direct-snapshot-data.js";
 import * as FLASH_DIRECT_TRANSACTION_DATA from "./flash-direct-transaction-data.js";
@@ -224,26 +225,38 @@ function baseResult(bytes, sourceSaveType, status, operations, warnings, saveRun
   };
 }
 
-function nativeFlashResult(input, sourceSaveType) {
+function nativeFlashResult(input, sourceSaveType, options, config) {
+  const native = sourceSaveType.startsWith("FLASH1M")
+    ? { bytes: new Uint8Array(input), operations: [], warnings: [], reservedRanges: [] }
+    : patchNativeFlash512kBytes(input, sourceSaveType, config.placementExcludedRanges);
   const output = baseResult(
-    new Uint8Array(input), sourceSaveType, "unchanged", [], [], null,
+    native.bytes, sourceSaveType, native.operations.length ? "patched" : "unchanged",
+    native.operations, native.warnings, null,
   );
+  output.result.reservedRanges = native.reservedRanges;
   if (sourceSaveType?.startsWith("FLASH1M")) {
     output.result.targetSaveType = "FLASH1M";
     output.result.logicalSaveSizeBytes = 131072;
     output.result.targetSaveSizeBytes = 131072;
     output.result.bankSwitchMode = "flash1m";
   }
+  if (native.operations.length && !options.deferHeaderFinalization) {
+    applyPatchHeaderMarker(output.bytes, output.result.operations, makePatchHeaderFlags({
+      saveMedium: PATCH_SAVE_MEDIUM.FLASH,
+      saveSize: output.result.targetSaveSizeBytes,
+      batteryless: false,
+    }));
+  }
   return output;
 }
 
-function validateFlashSource(input) {
+function validateFlashSource(input, options, config) {
   if (findBytes(input, DIRECT_DESCRIPTOR.signature) >= 0) {
     throw new PatchError("This ROM already contains the Direct Save-FLASH backend.");
   }
   const sourceSaveType = findSaveType(input);
   if (sourceSaveType?.startsWith("FLASH1M")) {
-    return { sourceSaveType, output: nativeFlashResult(input, sourceSaveType) };
+    return { sourceSaveType, output: nativeFlashResult(input, sourceSaveType, options, config) };
   }
   if (findBytes(input, FLASH1M_MARKER) >= 0) {
     throw new PatchError("512K/1M FLASH found an unresolved 1M FLASH library conflict.", {
@@ -252,7 +265,7 @@ function validateFlashSource(input) {
     });
   }
   if (sourceSaveType?.startsWith("FLASH512") || sourceSaveType?.startsWith("FLASH_")) {
-    return { sourceSaveType, output: nativeFlashResult(input, sourceSaveType) };
+    return { sourceSaveType, output: nativeFlashResult(input, sourceSaveType, options, config) };
   }
   if (!sourceSaveType || (!sourceSaveType.startsWith("SRAM") && !sourceSaveType.startsWith("EEPROM"))) {
     throw new PatchError(sourceSaveType
@@ -521,7 +534,7 @@ function directOutput(installed, sourceSaveType, config, options, eepromExportSi
 export function patchFlash512kBytes(inputBytes, options = {}) {
   const input = new Uint8Array(inputBytes);
   const config = validatedFlashOptions(input, options);
-  const source = validateFlashSource(input);
+  const source = validateFlashSource(input, options, config);
   if (source.output) return source.output;
   const eepromExportSize = source.sourceSaveType.startsWith("EEPROM")
     ? directEepromExportSize(source.sourceSaveType, detectEepromSize(input))

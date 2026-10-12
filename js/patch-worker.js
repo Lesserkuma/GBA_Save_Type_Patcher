@@ -143,11 +143,12 @@ function shouldPersistRtc(options = {}) {
 }
 
 function directRuntimeExcludedRanges(result) {
+  const ranges = (result?.reservedRanges || []).filter(validRange).map(([start, end]) => [start, end]);
   const runtime = result?.saveRuntime;
   if (!Number.isInteger(runtime?.payloadOffset)
       || !Number.isInteger(runtime?.payloadSize)
-      || runtime.payloadSize <= 0) return [];
-  return [[runtime.payloadOffset, runtime.payloadOffset + alignedPayloadSpan(runtime.payloadSize)]];
+      || runtime.payloadSize <= 0) return ranges;
+  return [...ranges, [runtime.payloadOffset, runtime.payloadOffset + alignedPayloadSpan(runtime.payloadSize)]];
 }
 
 function applyStandaloneAddonPatches(patched, options = {}, context = {}) {
